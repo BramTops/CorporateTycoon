@@ -47,6 +47,8 @@ export class Sim {
   s!: State;
   viewer = 0; // company of the person at this screen; not part of the game itself
   version = 0; // changes whenever the state does
+  // Map feedback for the last completed trading week, outside the saved game.
+  shareGains: { co: number; from: number; to: number }[] = [];
 
   constructor(regions: Region[], start: Setup | State) {
     this.regions = regions;
@@ -467,7 +469,16 @@ export class Sim {
     s.units = s.units.filter(u => s.cos[u.co].alive && !(u.camp && CAMPAIGNS[u.camp.kind].negative && !s.cos[u.camp.focus].alive));
 
     this.market();
+    const before = this.alive.map(c => this.regions.map((_, r) => this.regionShare(c, r)));
     for (const c of this.alive) this.trade(c);
+    this.shareGains = [];
+    this.alive.forEach((c, i) => {
+      const sources = new Set(this.s.units.filter(u => u.co === c.id && !u.camp && !this.moving(u)).map(u => u.at));
+      for (const x of this.sites(c.id)) if (!x.opens && x.b.sales.level >= 2) sources.add(x.region);
+      for (const from of sources) for (const to of this.regions[from].near) {
+        if (this.regionShare(c, to) > before[i][to] + 1e-9) this.shareGains.push({ co: c.id, from, to });
+      }
+    });
     for (const c of s.cos) c.led = this.regions.map((_, r) => this.leader(r) === c.id);
     this.morale();
     if (this.week % 4 === 0) {

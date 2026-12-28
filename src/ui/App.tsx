@@ -109,7 +109,7 @@ function Game({ regions }: { regions: Region[] }) {
   }, [intro, sim, map.aa, assets, regions]);
   useEffect(() => { const g = globe.current; if (!g) return; g.paused = screen === 'site'; g.recentre(); }, [screen, map.aa, assets]); // the site covers the whole globe
 
-  const view = useMemo(() => (sim ? mapView(sim, mode, sub, region, units, quip) : { fills: regions.map(() => null), known: regions.map(() => true), sel: -1, markers: new Map<number, string>(), flights: [] }), [sim, mode, sub, region, units, quip, version, regions]);
+  const view = useMemo(() => (sim ? mapView(sim, mode, sub, region, units, quip) : { fills: regions.map(() => null), known: regions.map(() => true), sel: -1, markers: new Map<number, string>(), flights: [], gains: [] }), [sim, mode, sub, region, units, quip, version, regions]);
   useEffect(() => { globe.current?.update(view); }, [view, map.aa, assets]);
 
   const report = !!sim?.report && sim.report.year > read && !localStorage.getItem(QUIET_KEY), over = !!sim && (!!sim.s.over || !sim.me.alive);

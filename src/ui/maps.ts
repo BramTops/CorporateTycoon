@@ -36,6 +36,8 @@ export function regionValue(sim: Sim, m: Mode, sub: number, r: number): number {
   }
 }
 
+const rep = (id: number) => `<canvas width="96" height="96" data-rep="${id}" aria-hidden="true"></canvas>`;
+
 export function mapView(sim: Sim, mode: Mode, sub: number, sel: number, units: number[], quip: { unit: number; text: string } | null): MapView {
   const me = sim.me, known = me.known, seen = (r: number) => known[r];
   const fills = sim.regions.map((_, r) => {
@@ -52,17 +54,18 @@ export function mapView(sim: Sim, mode: Mode, sub: number, sel: number, units: n
     for (const x of sites) row += `<button class="m-site${x.co === me.id ? ' own' : ''}" style="--c:${COLORS[x.co]}" data-site="${x.id}" data-tip="Site of ${esc(sim.s.cos[x.co].name)}${x.opens ? `, ready in ${x.opens} weeks` : ''}">${iconHtml('site')}</button>`;
     for (const u of here.filter(u => u.co === me.id)) {
       const c = u.camp && CAMPAIGNS[u.camp.kind], say = quip?.unit === u.id ? `<em class="say">${quip.text}</em>` : '';
-      row += `<button class="m-unit own${units.includes(u.id) ? ' on' : ''}${c?.negative ? ' neg' : ''}" style="--c:${COLORS[me.id]}" data-unit="${u.id}" data-tip="${c ? `${c.name}: ${esc(c.negative ? 'against ' + sim.s.cos[u.camp!.focus].name : sim.industry.attrs[u.camp!.focus])}` : 'Sales executive'}\nClick to select, then right-click a region">${iconHtml(c ? c.medium : 'exec')}${say}</button>`;
+      row += `<button class="m-unit own${units.includes(u.id) ? ' on' : ''}${c?.negative ? ' neg' : ''}" style="--c:${COLORS[me.id]}" data-unit="${u.id}" data-tip="${c ? `${c.name}: ${esc(c.negative ? 'against ' + sim.s.cos[u.camp!.focus].name : sim.industry.attrs[u.camp!.focus])}` : 'Sales executive'}\nClick to select, then right-click a region">${c ? iconHtml(c.medium) : rep(u.id)}${say}</button>`;
     }
     for (const co of sim.alive.filter(c => c !== me)) for (const camp of [false, true]) {
       const n = here.filter(u => u.co === co.id && !!u.camp === camp).length;
-      if (n) row += `<span class="m-unit" style="--c:${COLORS[co.id]}" data-tip="${esc(co.name)}: ${n} ${camp ? 'campaign' : 'sales executive'}${n > 1 ? 's' : ''}">${iconHtml(camp ? 'tv' : 'exec')}${n > 1 ? `<b>${n}</b>` : ''}</span>`;
+      if (n) row += `<span class="m-unit" style="--c:${COLORS[co.id]}" data-tip="${esc(co.name)}: ${n} ${camp ? 'campaign' : 'sales executive'}${n > 1 ? 's' : ''}">${camp ? iconHtml('tv') : rep(co.id + r)}${n > 1 ? `<b>${n}</b>` : ''}</span>`;
     }
     const res = k >= 0 ? `<span class="res r${k}" data-tip="${RESOURCES[k].name}: lead this region at the end of the year for 1 point">${iconHtml(RESOURCES[k].icon)}</span>` : '';
     markers.set(r, `<div class="m-top">${res}${l >= 0 ? `<span class="mono" style="background:${COLORS[l]}">${esc(monogram(sim.s.cos[l]))}</span>` : ''}<span class="m-name">${reg.name}</span></div>${row ? `<div class="m-row">${row}</div>` : ''}`);
   });
   const flights = sim.s.units.filter(u => u.arrive > day && (u.co === me.id || known[u.at] || known[u.from])).map(u => ({ id: u.id, from: u.from, to: u.at, leave: u.leave, arrive: u.arrive, color: COLORS[u.co] }));
-  return { fills, known, sel, markers, flights };
+  const gains = sim.shareGains.filter(g => seen(g.from) && seen(g.to) && sim.s.cos[g.co].alive).map(g => ({ ...g, color: COLORS[g.co] }));
+  return { fills, known, sel, markers, flights, gains };
 }
 /** Company names are typed by the player and end up in HTML. */
 export const esc = (s: string) => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);

@@ -102,6 +102,7 @@ export class Online {
     this.sim ??= new Sim(this.regions, this.fixed!.s);
     this.sim.viewer = Math.max(0, me);
     this.sim.s = structuredClone(this.fixed!.s); this.nextSeen = this.next;
+    this.sim.shareGains = this.fixed!.shareGains;
     for (let i = this.next; i < list.length; i++) if (list[i].co === me && !this.repeated(i)) this.sim.run(me, list[i].cmd);
     for (const e of [...this.sending, ...this.outbox]) if (e.type === 'cmd' && !known.has(e.id)) this.sim.run(me, e.c);
     this.sim.version++;

@@ -9,6 +9,7 @@ import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import type { WorldAssets } from './world/ground';
 import { World } from './world/World';
+import { SalesReps } from './SalesRep';
 
 /** A sales region: its shape, and where its markers stand. */
 export interface Area { name: string; lat: number; lon: number; rings: number[][][] }
@@ -19,6 +20,7 @@ export interface MapView {
   sel: number; // selected region, -1 = none
   markers: Map<number, string>; // HTML per region; elements with data-unit or data-site can be clicked
   flights: Flight[];
+  gains: { from: number; to: number; color: string }[];
 }
 export interface GlobeCallbacks {
   onRegion(r: number): void;
@@ -57,6 +59,10 @@ const FRAME_MIN_DIST = 1.18; // keep more context when automatically framing a s
 const MAX_TILT = 36 * Math.PI / 180, TILT_FROM = 2.1; // full tilt at FRAME_MIN_DIST and closer
 const MODELS_FROM = 1.8, MODELS_FULL = 1.66; // camera distances between which plane models replace the flat icons
 const FAR = 2.25; // markers show less from further away than this
+const markerOffsets = [0, 10, 20, 32, 48].flatMap(distance =>
+  Array.from({ length: distance ? 8 : 1 }, (_, i) => ({
+    distance, dx: Math.round(distance * Math.cos(i * Math.PI / 4)), dy: Math.round(distance * Math.sin(i * Math.PI / 4)),
+  })));
 // Reused scratch objects so per-frame code does not allocate
 const _c = new THREE.Color(), _v = new THREE.Vector3(), _w = new THREE.Vector3(), _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion();
 const _s = new THREE.Spherical(), _m = new THREE.Matrix4(), _frustum = new THREE.Frustum();
@@ -119,6 +125,9 @@ export class Globe {
   private planeMat: THREE.ShaderMaterial;
   private arcs = new Map<number, Arc>();
   private markerLayer: HTMLDivElement;
+  private reps?: SalesReps;
+  private crossings = new Map<string, THREE.Vector3>();
+  private arrows = new Map<string, { el: HTMLElement; from: number; to: number; point: THREE.Vector3; lane: number }>();
   private markers = new Map<number, { el: HTMLDivElement; html: string; pos: string }>();
   private tooltip: HTMLDivElement;
   private hovered = -1;
@@ -307,6 +316,7 @@ export class Globe {
     window.removeEventListener('keyup', this.keyUp);
     window.removeEventListener('blur', this.releaseKeys);
     this.world.dispose();
+    this.reps?.dispose();
     for (const b of this.borderBuckets) b.mesh.geometry.dispose();
     for (const id of [...this.arcs.keys()]) this.dropArc(id);
     this.outline.geometry.dispose(); this.outline.material.dispose();
@@ -450,12 +460,51 @@ export class Globe {
 
   setClock(days: number) { this.clock = days; }
 
+  // Use the shared border vertex closest to the midpoint. Sea links have no shared vertices.
+  private crossing(from: number, to: number) {
+    const key = [from, to].sort().join('/');
+    const cached = this.crossings.get(key);
+    if (cached) return cached;
+    const vertices = new Set(this.areas[from].rings.flat().map(p => p.join()));
+    const mid = this.spots[from].clone().add(this.spots[to]).normalize();
+    let best = Infinity, point = mid;
+    for (const ring of this.areas[to].rings) for (const p of ring) {
+      if (!vertices.has(p.join())) continue;
+      const v = toVec(p[1], p[0]), d = v.distanceToSquared(mid);
+      if (d < best) { best = d; point = v.multiplyScalar(this.radiusAt(p[1], p[0])); }
+    }
+    this.crossings.set(key, point);
+    return point;
+  }
+
+  private updateArrows(gains: MapView['gains']) {
+    const lanes = new Map<THREE.Vector3, number>(), active = new Set<string>();
+    for (const { from, to, color } of gains) {
+      const key = `${from}/${to}/${color}`, point = this.crossing(from, to);
+      active.add(key);
+      const lane = lanes.get(point) ?? 0;
+      lanes.set(point, lane + 1);
+      let arrow = this.arrows.get(key);
+      if (!arrow) {
+        const el = document.createElement('div');
+        el.className = 'share-arrow';
+        el.innerHTML = `<svg viewBox="0 0 36 22" fill="${color}" stroke="white" stroke-width="1.5" stroke-linejoin="round"><path d="M2 7H18V1L34 11L18 21V15H2Z"/></svg>`;
+        this.markerLayer.prepend(el);
+        this.arrows.set(key, arrow = { el, from, to, point, lane });
+        this.needsRender = this.viewDirty = true;
+      }
+      if (arrow.lane !== lane) { arrow.lane = lane; this.needsRender = this.viewDirty = true; }
+    }
+    for (const [key, a] of this.arrows) if (!active.has(key)) { a.el.remove(); this.arrows.delete(key); this.needsRender = this.viewDirty = true; }
+  }
+
   update(v: MapView) {
     const skey = v.known.map(Number).join('');
     if (skey !== this.statusKey) { this.statusKey = skey; this.drawStatus(v.known); }
     const okey = `${skey}|${v.sel}|${v.fills.map(f => (f ? f.color + f.alpha.toFixed(2) : '')).join()}`;
     if (okey !== this.overlayKey) { this.overlayKey = okey; this.drawOverlay(v); }
     if (v.sel !== this.outlineOf) this.drawOutline(v.sel);
+    this.updateArrows(v.gains);
 
     for (const [r, html] of v.markers) {
       let m = this.markers.get(r);
@@ -466,10 +515,17 @@ export class Globe {
         this.markers.set(r, m = { el, html: '', pos: '?' });
         this.needsRender = this.viewDirty = true;
       }
-      if (m.html !== html) { m.html = html; m.el.innerHTML = html; }
-      m.el.classList.toggle('sel', r === v.sel);
+      if (m.html !== html) {
+        m.html = html; m.el.innerHTML = html;
+        this.needsRender = this.viewDirty = true;
+        if (html.includes('data-rep')) this.reps ??= new SalesReps();
+      }
+      if (m.el.classList.contains('sel') !== (r === v.sel)) {
+        m.el.classList.toggle('sel', r === v.sel);
+        this.needsRender = this.viewDirty = true;
+      }
     }
-    for (const [r, m] of this.markers) if (!v.markers.has(r)) { m.el.remove(); this.markers.delete(r); }
+    for (const [r, m] of this.markers) if (!v.markers.has(r)) { m.el.remove(); this.markers.delete(r); this.needsRender = this.viewDirty = true; }
 
     const alive = new Set(v.flights.map(f => f.id));
     for (const f of v.flights) { const a = this.arcs.get(f.id); if (a && a.flight.leave !== f.leave) this.dropArc(f.id); if (!this.arcs.has(f.id)) this.makeArc(f); }
@@ -679,6 +735,55 @@ export class Globe {
 
   // ---------- frame ----------
 
+  private layoutMarkers(dist: number) {
+    if ((dist > FAR) !== this.far) { this.far = dist > FAR; this.markerLayer.classList.toggle('far', this.far); }
+    const occupied: DOMRect[] = [];
+    const free = (x: number, y: number, w: number, h: number) =>
+      !occupied.some(b => x < b.right + 8 && x + w > b.left - 8 && y < b.bottom + 8 && y + h > b.top - 8);
+
+    // Measure both rows before writing any transforms. A wide name can fit above a neighbouring unit.
+    const candidates = Array.from(this.markers, ([r, m]) => {
+      const v = this.spots[r], { x, y } = this.screen(v), el = m.el;
+      const visible = v.dot(this.camera.position) > 1.04 && x >= 0 && x <= this.w && y >= 0 && y <= this.h;
+      const priority = el.classList.contains('sel') ? 4 : el.querySelector('.on') ? 3 :
+        el.querySelector('.own, .m-look') ? 2 : el.querySelector('.m-row, .res') ? 1 : 0;
+      const boxes: DOMRect[] = [];
+      if (visible) {
+        const origin = el.getBoundingClientRect();
+        for (const child of el.children) {
+          const b = child.getBoundingClientRect();
+          if (b.width) boxes.push(new DOMRect(x + b.left - origin.left, y + b.top - origin.top, b.width, b.height));
+        }
+      }
+      return { m, x, y, boxes, priority };
+    }).sort((a, b) => b.priority - a.priority);
+
+    for (const { m, x, y, boxes, priority } of candidates) {
+      const offset = boxes.length && markerOffsets.find(({ dx, dy, distance }) =>
+        (priority >= 2 || distance <= 20) && boxes.every(b => free(b.x + dx, b.y + dy, b.width, b.height)));
+      const pos = offset ? `translate(${(x + offset.dx).toFixed(1)}px, ${(y + offset.dy).toFixed(1)}px)` : '';
+      if (offset) for (const b of boxes) { b.x += offset.dx; b.y += offset.dy; occupied.push(b); }
+      if (pos === m.pos) continue;
+      m.pos = pos;
+      m.el.hidden = !pos;
+      if (pos) m.el.style.transform = pos;
+    }
+
+    for (const { el, point, from, to, lane } of this.arrows.values()) {
+      const a = this.screen(this.spots[from]), b = this.screen(this.spots[to]);
+      const dx = b.x - a.x, dy = b.y - a.y, angle = Math.atan2(dy, dx);
+      const p = this.screen(point), offset = (from < to ? 1 : -1) * lane * 31;
+      const x = p.x - Math.sin(angle) * offset, y = p.y + Math.cos(angle) * offset;
+      // Include the travel of the pulse, even at the ends of its animation.
+      const w = 29 * Math.abs(Math.cos(angle)) + 11 * Math.abs(Math.sin(angle));
+      const h = 29 * Math.abs(Math.sin(angle)) + 11 * Math.abs(Math.cos(angle));
+      el.hidden = point.dot(this.camera.position) <= 1.04 || Math.hypot(dx, dy) < 52 || !free(x - w, y - h, 2 * w, 2 * h);
+      if (el.hidden) continue;
+      occupied.push(new DOMRect(x - w, y - h, 2 * w, 2 * h));
+      el.style.transform = `translate(${x}px,${y}px) rotate(${angle}rad)`;
+    }
+  }
+
   private intro = false;
   private introBlend = 0;
   private previousFrame = performance.now();
@@ -721,6 +826,7 @@ export class Globe {
     }
     if (this.viewDirty) { this.lean(); this.camera.rotateZ(-THREE.MathUtils.degToRad(16) * this.introBlend); this.camera.updateMatrixWorld(); }
     if (this.pendingHover) { this.hover(this.pendingHover); this.pendingHover = null; }
+    this.reps?.draw(now, this.markerLayer);
 
     const frame = Math.floor(now / PLANE_FRAME_MS), animated = this.arcs.size > 0 && this.clock !== this.renderedClock;
     if (!this.needsRender && (!animated || frame === this.planeFrame)) return;
@@ -762,17 +868,7 @@ export class Globe {
             && b.sphere.center.dot(this.camera.position) + b.sphere.radius * camLen > 1.0
             && _frustum.intersectsSphere(b.sphere);
         }
-      // Markers follow their regions; only changed values are written
-      if ((dist > FAR) !== this.far) { this.far = dist > FAR; this.markerLayer.classList.toggle('far', this.far); }
-      for (const [r, m] of this.markers) {
-        const v = this.spots[r];
-        let t = '';
-        if (v.dot(this.camera.position) > 1.04) { const s = this.screen(v); t = `translate(${s.x.toFixed(1)}px, ${s.y.toFixed(1)}px)`; }
-        if (m.pos === t) continue;
-        m.pos = t;
-        m.el.style.display = t ? '' : 'none';
-        if (t) m.el.style.transform = t;
-      }
+      this.layoutMarkers(dist);
     }
     this.viewDirty = false;
     this.renderer.render(this.scene, this.camera);
